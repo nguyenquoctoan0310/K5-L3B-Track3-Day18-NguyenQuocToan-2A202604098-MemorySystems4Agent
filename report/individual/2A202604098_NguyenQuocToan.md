@@ -4,7 +4,7 @@
 
 - Họ và tên: Nguyễn Quốc Toàn
 - MSSV: 2A202604098
-- Link repo và commit code đã chạy: https://github.com/nguyenquoctoan0310/K5-L3B-Track3-Day18-NguyenQuocToan-2A202604098-MemorySystems4Agent — commit code đã chạy: `25f0010`
+- Link repo và commit code đã chạy: https://github.com/nguyenquoctoan0310/K5-L3B-Track3-Day18-NguyenQuocToan-2A202604098-MemorySystems4Agent — commit code đã chạy: `a7824fd`
 - Môi trường: Windows 11, Python 3.11.0, venv chỉ cài `lab/config/requirements.txt` (offline, không API key).
 
 ```powershell
