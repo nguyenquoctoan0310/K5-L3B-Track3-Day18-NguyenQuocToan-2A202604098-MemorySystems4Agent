@@ -1,0 +1,15 @@
+## Bonus B1 — confidence threshold
+
+|   Threshold | Kịch bản            |   Fact bị loại | Trả lời ở thread mới                                             | Kết quả   |
+|-------------|---------------------|----------------|------------------------------------------------------------------|-----------|
+|         0   | chỉ có câu dè dặt   |              0 | - Nơi ở hiện tại: Đà Lạt - Nghề nghiệp hiện tại: product manager | SAI       |
+|         0   | dè dặt rồi xác nhận |              0 | - Nơi ở hiện tại: Đà Lạt - Nghề nghiệp hiện tại: data analyst    | đúng      |
+|         0.7 | chỉ có câu dè dặt   |              2 | - Nơi ở hiện tại: Huế - Nghề nghiệp hiện tại: data analyst       | đúng      |
+|         0.7 | dè dặt rồi xác nhận |              1 | - Nơi ở hiện tại: Đà Lạt - Nghề nghiệp hiện tại: data analyst    | đúng      |
+
+## Bonus B2 — memory decay (TTL 30 ngày, cần ≥ 2 lần xác nhận, tên được bảo vệ)
+
+| Decay   | Đã quên (ngày 45)   |   User.md trước (B) |   User.md sau (B) | Trả lời ngày 45                                                          |   Recall |
+|---------|---------------------|---------------------|-------------------|--------------------------------------------------------------------------|----------|
+| tắt     | —                   |                  88 |                88 | - Tên: Bảo Ngọc - Món ăn yêu thích: bún bò - Thú cưng: mèo tên Mướp      |      1   |
+| bật     | pet                 |                  88 |                63 | - Tên: Bảo Ngọc - Món ăn yêu thích: bún bò - Chưa có thông tin: Thú cưng |      0.5 |

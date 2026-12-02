@@ -1,0 +1,17 @@
+Compact threshold = 600 tokens, keep = 4 messages
+
+## Standard benchmark (10 conversation · 101 lượt · 14 câu recall)
+
+| Agent    |   Agent tokens only |   Prompt tokens processed |   Cross-session recall |   Response quality |   Memory growth (bytes) |   Compactions |
+|----------|---------------------|---------------------------|------------------------|--------------------|-------------------------|---------------|
+| Baseline |                2638 |                     11784 |                      0 |                  1 |                       0 |             0 |
+| Advanced |                2732 |                     24460 |                      1 |                  5 |                     656 |             0 |
+
+## Long-context stress benchmark (1 conversation · 16 lượt · 3 câu recall)
+
+| Agent    |   Agent tokens only |   Prompt tokens processed |   Cross-session recall |   Response quality |   Memory growth (bytes) |   Compactions |
+|----------|---------------------|---------------------------|------------------------|--------------------|-------------------------|---------------|
+| Baseline |                2717 |                     22092 |                      0 |                  1 |                       0 |             0 |
+| Advanced |                2937 |                     10295 |                      1 |                  5 |                     743 |            17 |
+
+Response quality (0–5) = 3 × (tỷ lệ chuỗi kỳ vọng xuất hiện) + 1 nếu câu trả lời không rỗng và không báo thiếu thông tin + 1 nếu độ dài 1–120 token (ngắn gọn). Heuristic offline, không phải đánh giá ngữ nghĩa của LLM.
