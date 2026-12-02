@@ -1,0 +1,32 @@
+LIVE mode: provider=openai, model=gpt-4o-mini, temperature=0.0
+Compact threshold = 600 tokens, keep = 4 messages
+
+## Standard benchmark (10 conversation · 101 lượt · 14 câu recall)
+
+| Agent    |   Agent tokens only |   Prompt tokens processed |   Cross-session recall |   Response quality |   Memory growth (bytes) |   Compactions |
+|----------|---------------------|---------------------------|------------------------|--------------------|-------------------------|---------------|
+| Baseline |                4985 |                     29903 |                      0 |                  2 |                       0 |             0 |
+| Advanced |                6284 |                     48923 |                      1 |                  5 |                     656 |             5 |
+
+Token thật do provider báo (usage_metadata):
+
+| Agent    |   Provider input tokens |   Provider output tokens |   Chi phí ước tính (USD) |
+|----------|-------------------------|--------------------------|--------------------------|
+| Baseline |                   37894 |                     3620 |                   0.0079 |
+| Advanced |                   61595 |                     5256 |                   0.0124 |
+
+## Long-context stress benchmark (1 conversation · 16 lượt · 3 câu recall)
+
+| Agent    |   Agent tokens only |   Prompt tokens processed |   Cross-session recall |   Response quality |   Memory growth (bytes) |   Compactions |
+|----------|---------------------|---------------------------|------------------------|--------------------|-------------------------|---------------|
+| Baseline |                5150 |                     41862 |                      0 |                  2 |                       0 |             0 |
+| Advanced |                4199 |                     15029 |                      1 |                  5 |                     743 |            28 |
+
+Token thật do provider báo (usage_metadata):
+
+| Agent    |   Provider input tokens |   Provider output tokens |   Chi phí ước tính (USD) |
+|----------|-------------------------|--------------------------|--------------------------|
+| Baseline |                   46516 |                     3028 |                   0.0088 |
+| Advanced |                   17417 |                     2002 |                   0.0038 |
+
+Response quality (0–5) = 3 × (tỷ lệ chuỗi kỳ vọng xuất hiện) + 1 nếu câu trả lời không rỗng và không báo thiếu thông tin + 1 nếu độ dài 1–120 token (ngắn gọn). Heuristic offline, không phải đánh giá ngữ nghĩa của LLM.

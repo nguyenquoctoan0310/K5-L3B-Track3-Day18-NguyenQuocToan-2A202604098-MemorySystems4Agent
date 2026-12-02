@@ -84,6 +84,19 @@ def heuristic_quality(answer: str, expected: list[str]) -> float:
     return round(min(5.0, max(0.0, score)), 2)
 
 
+def _thread_names(index: int, conv: dict[str, Any]) -> tuple[str, list[str]]:
+    prefix = f"{conv['user_id']}:{index:02d}-{conv.get('id', 'conv')}"
+    return f"{prefix}:train", [f"{prefix}:recall-{k}" for k in range(len(conv.get("recall_questions", [])))]
+
+
+def all_thread_ids(conversations: list[dict[str, Any]]) -> list[str]:
+    ids: list[str] = []
+    for index, conv in enumerate(conversations):
+        train, recalls = _thread_names(index, conv)
+        ids += [train, *recalls]
+    return ids
+
+
 def run_agent_benchmark(agent_name: str, agent, conversations: list[dict[str, Any]], config) -> BenchmarkRow:
     """Chạy một agent qua toàn bộ suite theo giao thức trong docs/contracts.md."""
 
@@ -95,15 +108,13 @@ def run_agent_benchmark(agent_name: str, agent, conversations: list[dict[str, An
 
     for index, conv in enumerate(conversations):
         user = conv["user_id"]
-        prefix = f"{user}:{index:02d}-{conv.get('id', 'conv')}"
-        train_thread = f"{prefix}:train"
+        train_thread, recall_threads = _thread_names(index, conv)
         thread_ids.append(train_thread)
         for turn in conv["turns"]:
             agent.reply(user, train_thread, turn)
 
         # Recall ngay sau conversation, mỗi câu một thread mới; expected chỉ dùng để chấm.
-        for q_index, item in enumerate(conv.get("recall_questions", [])):
-            recall_thread = f"{prefix}:recall-{q_index}"
+        for recall_thread, item in zip(recall_threads, conv.get("recall_questions", [])):
             thread_ids.append(recall_thread)
             answer = agent.reply(user, recall_thread, item["question"])["response"]
             expected = list(item.get("expected_contains", []))
@@ -146,16 +157,29 @@ def _suite_stats(conversations: list[dict[str, Any]]) -> str:
     return f"{len(conversations)} conversation · {turns} lượt · {recalls} câu recall"
 
 
-def run_suite(config, conversations: list[dict[str, Any]]) -> list[BenchmarkRow]:
-    """Mỗi agent có state tạm riêng, tự xoá sau khi chạy → lần chạy sau luôn sạch."""
+def run_suite(config, conversations: list[dict[str, Any]], live: bool = False
+              ) -> tuple[list[BenchmarkRow], list[tuple[str, int, int]]]:
+    """Mỗi agent có state tạm riêng, tự xoá sau khi chạy → lần chạy sau luôn sạch.
 
-    rows = []
+    Trả về (rows, provider_usage) — provider_usage = [(agent, input_tokens, output_tokens)] chỉ có ý nghĩa ở live.
+    """
+
+    rows, usage = [], []
     for name, cls in (("Baseline", BaselineAgent), ("Advanced", AdvancedAgent)):
         with tempfile.TemporaryDirectory(prefix=f"day18-{name.lower()}-") as tmp:
             suite_config = replace(config, state_dir=Path(tmp))
-            agent = cls(suite_config, force_offline=True)
+            agent = cls(suite_config, force_offline=not live)
+            if live and agent.langchain_agent is None:
+                raise RuntimeError("Live mode chưa bật: cần LLM_PROVIDER + API key trong .env và LAB_FORCE_OFFLINE=0.")
             rows.append(run_agent_benchmark(name, agent, conversations, suite_config))
-    return rows
+            if live:
+                pairs = [agent.provider_token_usage(t) for t in all_thread_ids(conversations)]
+                usage.append((name, sum(p[0] for p in pairs), sum(p[1] for p in pairs)))
+    return rows, usage
+
+
+# Giá tham khảo (USD / 1M token) — kiểm tra lại trang giá của provider trước khi dùng con số này.
+REFERENCE_PRICE_PER_M = {"gpt-4o-mini": (0.15, 0.60)}
 
 
 B1_SCENARIOS = (
@@ -242,6 +266,11 @@ def main() -> None:
     if "--bonus" in sys.argv[1:]:
         print(run_bonus_demo(config))
         return
+    live = "--live" in sys.argv[1:]
+    if live:
+        # Chỉ in tên provider/model, không bao giờ in key.
+        print(f"LIVE mode: provider={config.model.provider}, model={config.model.model_name}, "
+              f"temperature={config.model.temperature}")
     suites = (
         ("Standard benchmark", root / "lab/raw-data/conversations.json"),
         ("Long-context stress benchmark", root / "lab/raw-data/advanced_long_context.json"),
@@ -250,7 +279,16 @@ def main() -> None:
     for title, path in suites:
         conversations = load_conversations(path)
         print(f"\n## {title} ({_suite_stats(conversations)})\n")
-        print(format_rows(run_suite(config, conversations)))
+        rows, usage = run_suite(config, conversations, live=live)
+        print(format_rows(rows))
+        if live:
+            price = REFERENCE_PRICE_PER_M.get(config.model.model_name)
+            table = []
+            for name, tokens_in, tokens_out in usage:
+                cost = f"{(tokens_in * price[0] + tokens_out * price[1]) / 1e6:.4f}" if price else "n/a"
+                table.append([name, tokens_in, tokens_out, cost])
+            print("\nToken thật do provider báo (usage_metadata):\n")
+            print(_tab(table, ["Agent", "Provider input tokens", "Provider output tokens", "Chi phí ước tính (USD)"]))
     print(f"\n{QUALITY_FORMULA}")
 
 

@@ -11,7 +11,7 @@
 python -m venv .venv
 .venv\Scripts\python.exe -m pip install -r lab/config/requirements.txt
 .venv\Scripts\python.exe lab/tools/check_frozen.py          # FROZEN OK: 39/39
-.venv\Scripts\python.exe lab/tools/test_lab.py -q             # 58 passed
+.venv\Scripts\python.exe lab/tools/test_lab.py -q             # 62 passed
 .venv\Scripts\python.exe lab/src/benchmark.py
 ```
 
@@ -86,7 +86,7 @@ Log: [`lab/results/benchmark.txt`](../../lab/results/benchmark.txt). Ngưỡng c
 - Recall so khớp chuỗi: câu trả lời chứa cả fact cũ và mới vẫn có thể được điểm; vì vậy test correction của tôi kiểm tra cả các giá trị **không được** xuất hiện.
 - Token là ước lượng `len/4`, không phải hoá đơn API; quality là heuristic chứ không phải đánh giá của LLM.
 
-**Test cá nhân** (`lab/tests/student/test_agents.py`, log [`pytest-student.txt`](../../lab/results/pytest-student.txt): 11 passed (6 bắt buộc + 5 bonus); core [`pytest-core.txt`](../../lab/results/pytest-core.txt): 27 passed; toàn bộ `test_lab.py -q`: 58 passed):
+**Test cá nhân** (`lab/tests/student/test_agents.py`, log [`pytest-student.txt`](../../lab/results/pytest-student.txt): 15 passed (6 bắt buộc + 5 bonus B1/B2 + 4 live B3); core [`pytest-core.txt`](../../lab/results/pytest-core.txt): 27 passed; toàn bộ `test_lab.py -q`: 62 passed):
 
 1. `test_user_markdown_read_write_edit` — đọc file chưa có trả `""`, nội dung trên đĩa khớp `read_text`, `edit_text` chỉ thay lần đầu, chuỗi không có → `False` và file không đổi, `upsert_fact` không nhân bản dòng, hai user khác file, `../evil` không thoát root, `file_size` = số byte UTF-8.
 2. `test_compact_trigger` — recent giữ đúng nội dung + thứ tự, ≥ 2 lần compact, fact ở message đầu ("Thu Hà", "Vinh") còn trong summary sau nhiều lần nén, summary < 1/3 lịch sử bị thay, thread khác không bị ảnh hưởng.
@@ -99,7 +99,7 @@ Log: [`lab/results/benchmark.txt`](../../lab/results/benchmark.txt). Ngưỡng c
 
 ## Bonus và tự đánh giá
 
-Làm **B1** và **B2**, hoàn toàn offline, xác định. **B3 live mode không thực hiện** (`_maybe_build_langchain_agent` để nguyên `NotImplementedError`). Tái hiện: `python lab/src/benchmark.py --bonus` (log [`lab/results/bonus.txt`](../../lab/results/bonus.txt), chạy 2 lần cho output giống hệt nhau); test: [`lab/tests/student/test_bonus.py`](../../lab/tests/student/test_bonus.py) (5 test). Log không chứa secret (không dùng API key).
+Làm cả ba: **B1**, **B2** (offline, xác định) và **B3** (live với OpenAI `gpt-4o-mini`). B1/B2 tái hiện bằng `python lab/src/benchmark.py --bonus` (log [`lab/results/bonus.txt`](../../lab/results/bonus.txt), chạy 2 lần cho output giống hệt nhau), test [`test_bonus.py`](../../lab/tests/student/test_bonus.py) (5 test). B3 xem mục riêng bên dưới.
 
 ### B1 — Confidence threshold
 
@@ -131,6 +131,40 @@ Làm **B1** và **B2**, hoàn toàn offline, xác định. **B3 live mode không
 - Test còn kiểm tra: trước TTL không quên gì; chạy decay lần hai không quên thêm; nhắc lại con mèo ở ngày 25 thì ngày 45 vẫn nhớ.
 - Tác động và rủi ro: decay giảm kích thước hồ sơ (−28% ở ví dụ) → giảm prompt mỗi lượt và loại bỏ preference lỗi thời. Nhưng bảng trên cũng cho thấy **nguy cơ quên fact còn đúng**: con mèo vẫn tồn tại, chỉ là người dùng không nhắc lại → recall giảm 1.0 → 0.5. Vì vậy decay chỉ nên áp cho fact có tính tạm thời; với fact định danh/ít đổi nên bảo vệ (như `name`) hoặc đặt TTL dài hơn.
 
+### B3 — Live mode (OpenAI `gpt-4o-mini`, temperature 0)
+
+**Thiết kế.** Live chỉ bật khi `force_offline=False` **và** `config.live_mode` (có `LLM_PROVIDER` + credentials, `LAB_FORCE_OFFLINE` không bật); model tạo bằng `build_chat_model(self.config.model)` nên đổi provider chỉ cần sửa `.env`. Ba lớp memory **vẫn do agent quản lý**, model chỉ thay bước sinh câu trả lời (`AdvancedAgent._run_turn(live=True)` dùng chung luồng với offline):
+- Baseline live: gửi `LIVE_SYSTEM_PROMPT` + toàn bộ lịch sử của thread hiện tại (`SessionState` đóng vai InMemorySaver) — vẫn quên ở thread mới.
+- Advanced live: dynamic system prompt (`_live_system_prompt`) tiêm `User.md` + summary của thread; recent messages của `CompactMemoryManager` đi dưới dạng hội thoại. Ghi/sửa `User.md` vẫn dùng extraction + confidence threshold (xác định, không tốn thêm API call).
+- Đếm token: hai cột token vẫn dùng **cùng estimator** với offline (có cộng system prompt) để so sánh được; token thật do provider báo (`usage_metadata`) được cộng riêng (`provider_token_usage`).
+
+**Tái hiện** (môi trường riêng, không cần cho core):
+```powershell
+python -m venv .venv-live
+.venv-live\Scripts\python.exe -m pip install -r lab/config/requirements-live.txt
+# .env ở root (bị .gitignore): LAB_FORCE_OFFLINE=0, LLM_PROVIDER=openai, LLM_MODEL=gpt-4o-mini, OPENAI_API_KEY=...
+.venv-live\Scripts\python.exe lab/src/benchmark.py --live
+```
+Log: [`lab/results/benchmark-live.txt`](../../lab/results/benchmark-live.txt) — chỉ in provider/model/temperature, đã quét không có key. Test không cần mạng: [`test_live.py`](../../lab/tests/student/test_live.py) (4 test với chat model giả) kiểm tra live tắt khi không có key/ép offline, system prompt live chứa fact từ `User.md` sau restart, Baseline live không gửi lịch sử thread khác, Advanced live chỉ gửi recent + summary sau compact.
+
+**So sánh offline vs live** (cùng giao thức, cùng dataset):
+
+| Suite | Agent | Recall offline → live | Quality offline → live | Prompt (estimator) offline → live | Compactions offline → live | Token thật input / output | Chi phí ước tính |
+|---|---|---|---|---|---|---|---:|
+| Standard | Baseline | 0 → 0 | 1 → 2 | 11 784 → 29 903 | 0 → 0 | 37 894 / 3 620 | $0.0079 |
+| Standard | Advanced | 1 → 1 | 5 → 5 | 24 460 → 48 923 | 0 → 5 | 61 595 / 5 256 | $0.0124 |
+| Stress | Baseline | 0 → 0 | 1 → 2 | 22 092 → 41 862 | 0 → 0 | 46 516 / 3 028 | $0.0088 |
+| Stress | Advanced | 1 → 1 | 5 → 5 | 10 295 → 15 029 | 17 → 28 | 17 417 / 2 002 | $0.0038 |
+
+Tổng một lần chạy live: ≈ 163k input + 14k output token, **≈ $0.033** (giá tham khảo $0.15 / $0.60 cho 1M token input/output của `gpt-4o-mini`; cần kiểm tra lại trang giá OpenAI).
+
+**Nhận xét.**
+- Kết luận chính **giữ nguyên khi đổi sang model thật**: Advanced recall 1.0, Baseline 0 ở cả hai suite; ở stress Advanced dùng ít hơn ~2.7× token input thật (17 417 vs 46 516) và rẻ hơn ~2.3×; ở Standard Advanced tốn hơn (~1.6×) vì nạp `User.md` vào mọi lượt mà hội thoại ngắn.
+- Câu trả lời LLM dài hơn câu trả lời offline (agent tokens ~2×), nên lịch sử phình nhanh hơn → Advanced live compact nhiều hơn (Standard 0 → 5, Stress 17 → 28). Baseline live quality tăng 1 → 2 vì LLM trả lời "chưa biết" bằng câu tự nhiên không trùng danh sách marker của heuristic — minh hoạ giới hạn của quality heuristic.
+- Estimator `len/4` **đánh giá thấp** token thật khoảng 1.25× (Baseline Standard 29 903 ước lượng vs 37 894 thật): tokenizer xử lý tiếng Việt có dấu tốn token hơn và mỗi message có overhead định dạng. Vì hai agent dùng cùng estimator nên so sánh tương đối vẫn đúng, nhưng không dùng estimator để tính hoá đơn.
+
+**Rủi ro.** Kết quả live không xác định tuyệt đối dù temperature 0 (model có thể đổi phiên bản), cần chạy lại để xác nhận; mỗi lượt gửi `User.md` (dữ liệu cá nhân) lên dịch vụ ngoài — chỉ dùng dữ liệu giả của dataset; chi phí tăng theo số lượt × kích thước context nên compact/profile ngắn quan trọng hơn ở production; lỗi mạng/rate limit làm benchmark dừng (agent không âm thầm fallback về offline để tránh trộn số liệu); key chỉ nằm trong `.env` bị `.gitignore`.
+
 | Mã | Tiêu chí | Tự chấm |
 |---|---|---:|
 | C1 | Estimator | 5/5 |
@@ -146,13 +180,13 @@ Làm **B1** và **B2**, hoàn toàn offline, xác định. **B3 live mode không
 | | **Bắt buộc** | **98/100** |
 | B1 | Confidence threshold | 3/3 |
 | B2 | Memory decay | 3/3 |
-| B3 | Live mode | 0/4 — không thực hiện |
-| | **Bonus** | **6/10** |
+| B3 | Live mode | 4/4 |
+| | **Bonus** | **10/10** |
 
 Phần còn thiếu: extraction là rule-based nên sẽ bỏ sót địa danh ngoài `KNOWN_LOCATIONS` và nghề không có trong tập chức danh; field style/interests lưu nguyên văn nên có nhiễu.
 
 ## AI, tài liệu tham khảo và khó khăn
 
-- **Công cụ AI:** Claude Code (Anthropic) hỗ trợ đọc đề, đề xuất thiết kế, viết code các module CP1–CP4, bonus B1/B2, test cá nhân và bản nháp báo cáo. Tôi kiểm chứng bằng cách chạy `check_frozen.py`, toàn bộ test, benchmark hai lần và `diff`, in fact trích được trên từng lượt của hai dataset, thử thêm các câu ngoài dataset, và đọc lại code để tự giải thích được từng quyết định.
+- **Công cụ AI:** Claude Code (Anthropic) hỗ trợ đọc đề, đề xuất thiết kế, viết code các module CP1–CP4, bonus B1/B2/B3, test cá nhân và bản nháp báo cáo. Tôi kiểm chứng bằng cách chạy `check_frozen.py`, toàn bộ test, benchmark hai lần và `diff`, in fact trích được trên từng lượt của hai dataset, thử thêm các câu ngoài dataset, và đọc lại code để tự giải thích được từng quyết định.
 - **Tài liệu:** `docs/contracts.md`, `docs/student_guide.md`, `docs/CHECKPOINTS.md`, `docs/RUBRIC.md`, helper `lab/src/vi_text.py`.
 - **Khó khăn:** tiếng Việt lược chủ ngữ và dùng "còn" vừa là từ nối vừa là phó từ, khiến luật tách mệnh đề dễ sai; cân bằng giữa lưu đủ preference (để recall "ngắn gọn") và không để `User.md` phình to (vì nó bị nạp vào mọi lượt).

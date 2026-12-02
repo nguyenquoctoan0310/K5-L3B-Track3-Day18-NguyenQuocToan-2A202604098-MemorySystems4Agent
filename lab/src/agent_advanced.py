@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
+from agent_baseline import LIVE_SYSTEM_PROMPT, invoke_live
 from config import LabConfig, load_config
 import time
 
@@ -54,7 +55,12 @@ class AdvancedAgent:
         # `clock` inject được để test thời gian xác định.
         self.decay_policy: DecayPolicy | None = None
         self.clock = time.time
+        # Bonus B3: token thật do provider báo, theo thread_id.
+        self.thread_provider_tokens: dict[str, tuple[int, int]] = {}
+        # Live chỉ bật khi không ép offline VÀ config có provider + credentials.
         self.langchain_agent = None
+        if not force_offline and self.config.live_mode:
+            self.langchain_agent = self._maybe_build_langchain_agent()
 
     @staticmethod
     def _key(user_id: str, thread_id: str) -> str:
@@ -62,8 +68,14 @@ class AdvancedAgent:
         return f"{user_id}::{thread_id}"
 
     def reply(self, user_id: str, thread_id: str, message: str) -> dict[str, Any]:
-        # Live mode là bonus, chưa triển khai: luôn đi đường offline xác định.
+        if self.langchain_agent is not None:
+            return self._run_turn(user_id, thread_id, message, live=True)
         return self._reply_offline(user_id, thread_id, message)
+
+    def provider_token_usage(self, thread_id: str) -> tuple[int, int]:
+        """(input, output) tokens do provider báo cho thread; (0, 0) ở offline."""
+
+        return self.thread_provider_tokens.get(thread_id, (0, 0))
 
     def token_usage(self, thread_id: str) -> int:
         return self.thread_tokens.get(thread_id, 0)
@@ -81,6 +93,11 @@ class AdvancedAgent:
         return AgentContext(user_id=user_id, memory_path=str(self.profile_store.path_for(user_id)))
 
     def _reply_offline(self, user_id: str, thread_id: str, message: str) -> dict[str, Any]:
+        return self._run_turn(user_id, thread_id, message, live=False)
+
+    def _run_turn(self, user_id: str, thread_id: str, message: str, live: bool) -> dict[str, Any]:
+        """Một lượt, dùng chung cho offline và live: chỉ bước 5 (sinh response) khác nhau."""
+
         key = self._key(user_id, thread_id)
         if key not in self._thread_keys.setdefault(thread_id, []):
             self._thread_keys[thread_id].append(key)
@@ -97,12 +114,20 @@ class AdvancedAgent:
             touch_facts(self.profile_store, user_id, list(updates), self.clock())
         # 3. Đưa message vào compact memory (có thể kích hoạt compaction).
         self.compact_memory.append(key, "user", message)
-        # 4. Đo prompt thực sự mang vào lượt này.
-        prompt_tokens = self._estimate_prompt_context_tokens(user_id, thread_id)
-        # 5. Sinh response từ hồ sơ bền vững.
-        response = self._offline_response(user_id, thread_id, message, updates)
-        if rejected and not updates:
-            response = "Đã ghi nhận, nhưng thông tin chưa chắc chắn nên chưa lưu vào hồ sơ."
+        # 4-5. Đo prompt thực sự mang vào lượt này rồi sinh response từ hồ sơ bền vững.
+        provider_in = provider_out = 0
+        if live:
+            system_text = self._live_system_prompt(user_id, key)
+            recent = self.compact_memory.context(key)["messages"]
+            prompt_tokens = estimate_tokens(system_text) + sum(estimate_tokens(m["content"]) for m in recent)
+            response, provider_in, provider_out = invoke_live(self.langchain_agent, system_text, recent)
+            old_in, old_out = self.thread_provider_tokens.get(thread_id, (0, 0))
+            self.thread_provider_tokens[thread_id] = (old_in + provider_in, old_out + provider_out)
+        else:
+            prompt_tokens = self._estimate_prompt_context_tokens(user_id, thread_id)
+            response = self._offline_response(user_id, thread_id, message, updates)
+            if rejected and not updates:
+                response = "Đã ghi nhận, nhưng thông tin chưa chắc chắn nên chưa lưu vào hồ sơ."
         # 6. Append assistant + cộng counter.
         self.compact_memory.append(key, "assistant", response)
         self.thread_tokens[thread_id] = (
@@ -112,11 +137,26 @@ class AdvancedAgent:
         return {
             "response": response,
             "prompt_tokens": prompt_tokens,
-            "mode": "offline",
+            "mode": "live" if live else "offline",
             "profile_updates": updates,
             "low_confidence": {k: c for k, (_v, c) in rejected.items()},
             "forgotten": forgotten,
+            "provider_input_tokens": provider_in,
+            "provider_output_tokens": provider_out,
         }
+
+    def _live_system_prompt(self, user_id: str, key: str) -> str:
+        """Dynamic prompt: tiêm User.md + summary vào system; recent messages đi riêng."""
+
+        profile = self.profile_store.read_text(user_id).strip() or "(chưa có)"
+        summary = self.compact_memory.context(key)["summary"].strip() or "(chưa có)"
+        return (
+            f"{LIVE_SYSTEM_PROMPT}\n\n"
+            "## Hồ sơ người dùng (User.md — thông tin HIỆN TẠI, ưu tiên hơn mọi nhắc lại cũ)\n"
+            f"{profile}\n\n"
+            "## Tóm tắt phần hội thoại cũ của thread này\n"
+            f"{summary}"
+        )
 
     def _estimate_prompt_context_tokens(self, user_id: str, thread_id: str) -> int:
         """Profile + summary + recent messages (đã gồm message hiện tại đúng một lần)."""
@@ -142,6 +182,12 @@ class AdvancedAgent:
         return "Đã ghi nhận."
 
     def _maybe_build_langchain_agent(self):
-        """TUỲ CHỌN (bonus live mode) — chưa triển khai trong bài này."""
+        """Bonus B3: chat model của provider đã cấu hình.
 
-        raise NotImplementedError
+        Ba lớp memory vẫn do agent quản lý, model chỉ sinh câu trả lời:
+        - User.md + summary được tiêm vào system prompt mỗi lượt (`_live_system_prompt`)
+        - recent messages của CompactMemoryManager đi dưới dạng hội thoại
+        - ghi/sửa User.md dùng extraction + confidence threshold như offline (xác định, không tốn API)
+        """
+
+        return build_chat_model(self.config.model)
